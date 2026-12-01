@@ -50,6 +50,41 @@ def street_key(addr):
     a = re.sub(r"\b\d+[a-z]?\b", "", a)
     return re.sub(r"[^a-z ]", "", a).strip()
 
+def house_token(addr):
+    """House / plot / unit token from the first line of an address, or None if unnumbered."""
+    first = (addr or "").split(",")[0]
+    m = re.search(r"\b(?:flat|apartment|plot|unit)\s*([a-z0-9]+)\b", first, re.I)
+    if m: return "plot:" + m.group(1).lower()
+    m = re.search(r"\b(\d+[a-z]?)\b", first, re.I)
+    if m: return "no:" + m.group(1).lower()
+    return None
+
+def cross_listing_match(n, c, dist_m, same_source_other_id):
+    """Should incoming summary n be merged into existing listing c? (not the same source_id.)
+    same_source_other_id is True when c already has a *different* id from this portal — that is a
+    neighbour or another plot, not a cross-site duplicate of the same home."""
+    if same_source_other_id:
+        return False
+    beds, price = n.get("bedrooms"), n.get("price")
+    if beds and c.get("bedrooms") and beds != c["bedrooms"]:
+        return False
+    if price and c.get("price") and abs(price - c["price"]) / max(price, c["price"]) > 0.06:
+        return False
+    if dist_m is not None and dist_m <= 15:
+        return True
+    sk = street_key(n.get("address"))
+    if not (sk and c.get("street_key") and sk == c["street_key"]):
+        return False
+    nt, ct = house_token(n.get("address")), house_token(c.get("address"))
+    # Unnumbered new-build plots on the same road used to collapse into one listing.
+    # Only merge on street when the house/plot numbers agree.
+    if not nt or not ct or nt != ct:
+        return False
+    if dist_m is not None:
+        return dist_m <= 400
+    np, cp = (n.get("postcode") or "").replace(" ", ""), (c.get("postcode") or "").replace(" ", "")
+    return (not np or not cp or np == cp)
+
 def _row(l):
     d = dict(l)
     for k in JSONF: d[k] = json.loads(d[k]) if isinstance(d.get(k), str) else (d.get(k) or ([] if k != "extra" else {}))
@@ -62,17 +97,17 @@ def get_listing(lid):
 def find_match(n):
     s = db.q1("SELECT listing_id FROM sightings WHERE source=? AND source_id=?", (n["source"], n["source_id"]))
     if s: return s["listing_id"], True
-    sk = street_key(n["address"])
-    beds = n.get("bedrooms"); price = n.get("price")
-    for c in db.q("SELECT id,bedrooms,price,lat,lon,street_key,postcode FROM listings WHERE active=1"):
-        if beds and c["bedrooms"] and beds != c["bedrooms"]: continue
-        if price and c["price"] and abs(price - c["price"]) / max(price, c["price"]) > 0.06: continue
+    src_ids = {r["listing_id"]: r["source_id"] for r in db.q(
+        "SELECT listing_id, source_id FROM sightings WHERE source=?", (n["source"],))}
+    for c in db.q("SELECT id,address,bedrooms,price,lat,lon,street_key,postcode FROM listings WHERE active=1"):
+        existing = src_ids.get(c["id"])
+        if existing is not None and str(existing) == str(n["source_id"]):
+            return c["id"], True
         dist = None
-        if n.get("lat") and c["lat"]: dist = geo.haversine_km(n["lat"], n["lon"], c["lat"], c["lon"]) * 1000
-        if dist is not None and dist <= 15: return c["id"], False
-        same_street = sk and c["street_key"] and sk == c["street_key"]
-        if same_street and (dist is None and (not n.get("postcode") or not c["postcode"] or n["postcode"].replace(" ", "") == c["postcode"].replace(" ", ""))
-                            or (dist is not None and dist <= 400)):
+        if n.get("lat") and c["lat"]:
+            dist = geo.haversine_km(n["lat"], n["lon"], c["lat"], c["lon"]) * 1000
+        other = existing is not None and str(existing) != str(n["source_id"])
+        if cross_listing_match(n, c, dist, other):
             return c["id"], False
     return None, False
 

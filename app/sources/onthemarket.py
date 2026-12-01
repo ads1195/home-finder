@@ -4,6 +4,17 @@ from .base import Source, blank, strip_html, parse_price, slugify
 
 BASE = "https://www.onthemarket.com"
 
+def _listing_url(p):
+    """Build a property URL from any of the keys OnTheMarket has used on cards.
+    Promoted ads in the result list have no details-url; those are skipped by the caller."""
+    for k in ("details-url", "detailsUrl", "details_url", "property-link", "propertyLink", "property-url", "url"):
+        v = p.get(k)
+        if isinstance(v, str) and v.strip():
+            v = v.strip()
+            return v if v.startswith("http") else BASE + (v if v.startswith("/") else "/" + v)
+    return None
+
+
 def _state(html_):
     m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', html_, re.S)
     if not m: raise RuntimeError("OnTheMarket: __NEXT_DATA__ not found (layout changed?)")
@@ -36,15 +47,27 @@ class OnTheMarket(Source):
                 got = 0
                 for p in lst:
                     got += 1
-                    if p["id"] in seen: continue
-                    seen.add(p["id"]); out.append(self._summary(p))
+                    try:
+                        rec = self._summary(p)
+                    except Exception as e:
+                        self.warnings.append(f"skipped a result ({type(e).__name__}: {e})")
+                        continue
+                    if not rec: continue
+                    if rec["source_id"] in seen: continue
+                    seen.add(rec["source_id"]); out.append(rec)
                 # the page size is 30 (the old "< 25 means the last page" cut some locations short): stop at the reported total or an empty page
                 if not lst or (total and page * 30 >= total) or (not total and len(lst) < 20): break
             if total and total > maxp * 30: self.warnings.append(f"{name}: {total} results, read the newest {maxp * 30}")
         return out
 
     def _summary(self, p):
-        l = blank("onthemarket", p["id"], f"{BASE}{p['details-url']}")
+        if not p or p.get("ad?"):
+            return None
+        pid = p.get("id")
+        href = _listing_url(p)
+        if pid is None or not href:
+            return None
+        l = blank("onthemarket", pid, href)
         loc = p.get("location") or {}
         l.update(title=p.get("property-title", ""), address=p.get("address", ""), lat=loc.get("lat"), lon=loc.get("lon"),
                  price=parse_price(p.get("price")), price_text=" ".join(x for x in [p.get("price-qualifier"), p.get("price")] if x),
