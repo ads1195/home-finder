@@ -201,8 +201,10 @@ def split_overmerged_listings():
         if not parent: continue
         for s in extras:
             new_lid = _spawn_listing_from_sighting(parent, s)
-            db.x("UPDATE sightings SET listing_id=? WHERE source=? AND source_id=?",
-                 (new_lid, s["source"], s["source_id"]))
+            # Force a real detail fetch on the new row (the old sighting may still say detail_done
+            # from a cached snippet or from being attached to the neighbour).
+            db.x("UPDATE sightings SET listing_id=?, raw=? WHERE source=? AND source_id=?",
+                 (new_lid, json.dumps({"detail_done": False}), s["source"], s["source_id"]))
             moved.append((s["source"], s["source_id"], new_lid))
     return moved
 
@@ -499,6 +501,16 @@ def run_poll(trigger="manual"):
                 for sname, sid_, lid in moved:
                     if sname in srcobjs:
                         pending.append((srcobjs[sname], sname, sid_, lid))
+            # Listings that still need a detail page must not be skipped because an old
+            # sighting flag said the neighbour's snippet was already "done".
+            for r in db.q("SELECT s.source, s.source_id, s.listing_id, s.raw FROM sightings s JOIN listings l ON l.id=s.listing_id WHERE l.active=1 AND l.detail_done=0"):
+                try: raw = json.loads(r["raw"] or "{}")
+                except Exception: raw = {}
+                if raw.get("detail_done"):
+                    db.x("UPDATE sightings SET raw=? WHERE source=? AND source_id=?",
+                         (json.dumps({**raw, "detail_done": False}), r["source"], r["source_id"]))
+                    if r["source"] in srcobjs:
+                        pending.append((srcobjs[r["source"]], r["source"], r["source_id"], r["listing_id"]))
         except Exception as e:
             log(f"split overmerged listings failed: {e}")
         srcmap = {sc["id"]: sc for sc in cfg["sources"]}
