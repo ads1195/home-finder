@@ -4,7 +4,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.sources.onthemarket import _listing_url, OnTheMarket
-from app.engine import street_key, house_token, cross_listing_match
+from app.engine import street_key, house_token, cross_listing_match, extra_same_source_sightings
 
 
 class ListingUrl(unittest.TestCase):
@@ -94,6 +94,34 @@ class Dedupe(unittest.TestCase):
         n = self._new(source="onthemarket", source_id="otm-1", address="14 Example Crescent, Anytown", price=400000)
         c = self._cur(address="12 Example Crescent, Anytown", street_key="example crescent", price=400000)
         self.assertFalse(cross_listing_match(n, c, dist_m=50, same_source_other_id=False))
+
+
+
+class SplitOvermerged(unittest.TestCase):
+    def test_keeps_earliest_id_per_source(self):
+        sights = [
+            {"source": "rightmove", "source_id": "aaa", "first_seen": 100, "id": 1, "price": 385000},
+            {"source": "onthemarket", "source_id": "otm", "first_seen": 110, "id": 2, "price": 385000},
+            {"source": "rightmove", "source_id": "bbb", "first_seen": 200, "id": 3, "price": 400000},
+        ]
+        extras = extra_same_source_sightings(sights)
+        self.assertEqual([s["source_id"] for s in extras], ["bbb"])
+
+    def test_no_split_when_each_source_has_one_id(self):
+        sights = [
+            {"source": "rightmove", "source_id": "aaa", "first_seen": 100, "id": 1},
+            {"source": "onthemarket", "source_id": "otm", "first_seen": 110, "id": 2},
+        ]
+        self.assertEqual(extra_same_source_sightings(sights), [])
+
+    def test_two_extra_ids(self):
+        sights = [
+            {"source": "rightmove", "source_id": "a", "first_seen": 1, "id": 1},
+            {"source": "rightmove", "source_id": "b", "first_seen": 2, "id": 2},
+            {"source": "rightmove", "source_id": "c", "first_seen": 3, "id": 3},
+        ]
+        extras = extra_same_source_sightings(sights)
+        self.assertEqual([s["source_id"] for s in extras], ["b", "c"])
 
 
 if __name__ == "__main__":

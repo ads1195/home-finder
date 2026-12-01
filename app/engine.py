@@ -153,6 +153,59 @@ def ingest(n):
          (lid, n["source"], n["source_id"], n["url"], n["price"], now, now, json.dumps({"detail_done": n["detail_done"]})))
     return lid, is_new
 
+def extra_same_source_sightings(sights):
+    """Sightings on one listing that should be moved to their own row: extra ids from a portal
+    that already has an earlier id on this row (neighbours / other plots previously over-merged)."""
+    by_src, extras = {}, []
+    for s in sorted(sights, key=lambda x: (x.get("first_seen") or 0, x.get("id") or 0)):
+        by_src.setdefault(s["source"], []).append(s)
+    for ss in by_src.values():
+        seen = set()
+        kept = False
+        for s in ss:
+            k = str(s["source_id"])
+            if k in seen: continue
+            seen.add(k)
+            if not kept:
+                kept = True
+                continue
+            extras.append(s)
+    return extras
+
+def _spawn_listing_from_sighting(parent, s):
+    """New listing row for a sighting that was incorrectly attached to a neighbour."""
+    now = time.time()
+    price = s.get("price") if s.get("price") not in (None, "", 0) else parent.get("price")
+    cur = db.x("""INSERT INTO listings(title,address,postcode,lat,lon,price,price_text,bedrooms,bathrooms,property_type,tenure,description,
+                  features,images,floorplans,agent,status_text,listed_at,extra,first_seen,last_seen,detail_done,street_key)
+                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               (parent.get("title") or "", parent.get("address"), parent.get("postcode"), parent.get("lat"), parent.get("lon"),
+                price, parent.get("price_text") if price == parent.get("price") else None,
+                parent.get("bedrooms"), parent.get("bathrooms"), parent.get("property_type"), parent.get("tenure"),
+                "", "[]", "[]", "[]", parent.get("agent"), "", None, "{}",
+                s.get("first_seen") or now, s.get("last_seen") or now, 0,
+                street_key(parent.get("address") or "")))
+    return cur.lastrowid
+
+def split_overmerged_listings():
+    """Undo same-portal merges so each portal id is its own home. Returns moved (source, source_id, new_lid)."""
+    rows = db.q("SELECT listing_id, source, source_id, url, price, first_seen, last_seen, raw FROM sightings ORDER BY first_seen, id")
+    by = {}
+    for r in rows:
+        by.setdefault(r["listing_id"], []).append(r)
+    moved = []
+    for lid, sights in by.items():
+        extras = extra_same_source_sightings(sights)
+        if not extras: continue
+        parent = get_listing(lid)
+        if not parent: continue
+        for s in extras:
+            new_lid = _spawn_listing_from_sighting(parent, s)
+            db.x("UPDATE sightings SET listing_id=? WHERE source=? AND source_id=?",
+                 (new_lid, s["source"], s["source_id"]))
+            moved.append((s["source"], s["source_id"], new_lid))
+    return moved
+
 gone_n = [0]
 
 def repair_detail_flags():
@@ -439,6 +492,15 @@ def run_poll(trigger="manual"):
         gone_n[0] = 0
         try: repair_detail_flags()
         except Exception as e: log(f"detail flag repair failed: {e}")
+        try:
+            moved = split_overmerged_listings()
+            if moved:
+                log(f"split {len(moved)} over-merged portal ids into their own listings")
+                for sname, sid_, lid in moved:
+                    if sname in srcobjs:
+                        pending.append((srcobjs[sname], sname, sid_, lid))
+        except Exception as e:
+            log(f"split overmerged listings failed: {e}")
         srcmap = {sc["id"]: sc for sc in cfg["sources"]}
         stale_prev = {}      # snippet-only homes the searches no longer return: check their page once (archived? or a real detail) without reviving them
         try:
