@@ -137,7 +137,8 @@ def card(l, ev, an, srcs, url=None, boost=0):
             "checklist": {k: {"state": v["state"], "label": v["label"], "mode": v["mode"]} for k, v in ck.items()},
             "unconfirmed_must": ev["unconfirmed_must"] if ev else [], "station": ev["station"] if ev else None,
             "similarity": (ev.get("similarity") or {}).get("score") if ev else None,
-            "openplan": _op_card(ev), "workspace": _ws_card(ev), "is_new": (time.time() - l["first_seen"]) < 48 * 3600, "age": _age(l),
+            "openplan": _op_card(ev), "check_living": False,   # set below for unconfirmed-open-plan homes that are in Top matches
+            "workspace": _ws_card(ev), "is_new": (time.time() - l["first_seen"]) < 48 * 3600, "age": _age(l),
             "feedback_why": ((ev.get("feedback") or {}).get("why") or [])[:6] if ev else []}
 
 @app.get("/api/listings")
@@ -161,6 +162,7 @@ def listings(tab: str = "matches", q: str = "", sort: str = "score", hidden: int
         if q and q.lower() not in (l["address"] + " " + l["title"] + " " + (l["description"] or "")).lower(): continue
         sg = db.q("SELECT source,url FROM sightings WHERE listing_id=?", (l["id"],))
         out.append(card(l, ev, an, [x["source"] for x in sg], favs.norm_url(sg[0]["url"]) if sg else None, bst.get(l["id"], 0) if (ev and ev["passes"]) else 0))
+        if ev and l["id"] in top["matches"] and (ev.get("open_plan") or {}).get("state") == "unconfirmed": out[-1]["check_living"] = True
     key = {"score": lambda c: -(c["score"] or 0), "price": lambda c: c["price"] or 1e12, "new": lambda c: -(c["first_seen"] or 0)}[sort]
     out.sort(key=key)
     counts = counts_summary()

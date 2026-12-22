@@ -375,7 +375,7 @@ def message_for(l, ev, kind):
     d = ev["drive"]
     drv = " · ".join(f'{k.split(" - ")[-1][:22]} {v["drive_min"]:.0f}m' for k, v in d.items())
     return {"title": f'{tag}New {"home" if kind == "worth" else "match"}: {l["bedrooms"]} bed, £{l["price"]:,} – {l["address"][:50]}',
-            "body": f'Score {ev["score"]:.0f}/100 · {drv}' + (f' · check: {", ".join(ev["checklist"][k]["label"] for k in ev["unconfirmed_must"])}' if ev["unconfirmed_must"] else "") + (" · open-plan unconfirmed" if (ev.get("open_plan") or {}).get("state") == "unconfirmed" else ""),
+            "body": f'Score {ev["score"]:.0f}/100 · {drv}' + (f' · check: {", ".join(ev["checklist"][k]["label"] for k in ev["unconfirmed_must"])}' if ev["unconfirmed_must"] else "") + ((" · Check the living space" if kind == "match" else " · open-plan unconfirmed") if (ev.get("open_plan") or {}).get("state") == "unconfirmed" else ""),
             "kind": kind, "listing_id": l["id"], "price": l["price"], "address": l["address"]}
 
 def curated(cfg=None):
@@ -396,8 +396,11 @@ def curated(cfg=None):
                               ("just_over", "just_over", tm.get("just_over_min_score", 62), tm.get("just_over_max_count", 5))):
         pool = [r for r in rows if r["b"] == band]
         out["passing"][key] = len(pool)
-        # Top lists need a CONFIRMED open-plan kitchen/dining/family space; unconfirmed ones go to 'Worth a look'
-        ok = [r["id"] for r in pool if r.get("op") == "confirmed" and (r["s"] or 0) >= (ms or 0)]
+        # Just over budget still needs a CONFIRMED open-plan kitchen/dining/family space; unconfirmed ones go to 'Worth a look'.
+        # v23.3: Top matches also takes homes whose open-plan space is UNCONFIRMED (they are labelled 'Check the living space').
+        # Homes where open-plan is clearly absent never pass the hard filters, so they stay out of every top list.
+        states = ("confirmed", "unconfirmed") if key == "matches" else ("confirmed",)
+        ok = [r["id"] for r in pool if r.get("op") in states and (r["s"] or 0) >= (ms or 0)]
         out[key] = ok[: int(mc)] if mc else ok
         taken.update(out[key])
     # 'Worth a look': passes every hard filter (open-plan not clearly absent) but open-plan / other core items are unconfirmed or the score is just under the cut-off
